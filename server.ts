@@ -13,6 +13,8 @@ class HttpError extends Error {
   }
 }
 
+const partidoYaPaso = (fechaHora: Date | null) => fechaHora != null && fechaHora <= new Date();
+
 const app = express();
 const prisma = new PrismaClient();
 
@@ -306,6 +308,10 @@ app.post("/tarjetas/:id/inscribir", async (req, res) => {
         throw new HttpError(403, "No puedes inscribirte a un partido que tú creaste");
       }
 
+      if (partidoYaPaso(tarjeta.partido.fechaHora)) {
+        throw new HttpError(403, "No podés inscribirte a un partido que ya se jugó");
+      }
+
       const yaInscripto = tarjeta.usuarios.some((usuario) => usuario.id === usuarioIdNumber);
       if (yaInscripto) {
         throw new HttpError(409, "El usuario ya está inscrito en este partido");
@@ -343,7 +349,7 @@ app.post("/tarjetas/:id/inscribir", async (req, res) => {
 app.post("/tarjetas/:id/desinscribir", async (req, res) => {
   try {
     const { id } = req.params;
-    const { usuarioId } = req.body;
+    const { usuarioId, solicitanteId } = req.body;
 
     const tarjetaId = parseInt(id, 10);
     const usuarioIdNumber = parseInt(usuarioId, 10);
@@ -366,6 +372,20 @@ app.post("/tarjetas/:id/desinscribir", async (req, res) => {
       if (!estaInscripto) {
         throw new HttpError(409, "El usuario no está inscrito en este partido");
       }
+
+      const solicitanteIdNumber = parseInt(solicitanteId ?? usuarioId, 10);
+      const esCreador = solicitanteIdNumber === tarjeta.partido.usuarioId;
+
+      if (partidoYaPaso(tarjeta.partido.fechaHora) && !esCreador) {
+        throw new HttpError(403, "No podés darte de baja de un partido que ya se jugó");
+      }
+
+      await tx.resena.deleteMany({
+        where: {
+          partidoId: tarjeta.partidoId,
+          OR: [{ autorId: usuarioIdNumber }, { receptorId: usuarioIdNumber }],
+        },
+      });
 
       await tx.tarjeta.update({
         where: { id: tarjetaId },
@@ -421,7 +441,6 @@ app.get("/tarjetas/:id/inscritos", async (req, res) => {
 
     if (!tarjeta) return res.status(404).json({ error: "Tarjeta no encontrada" });
 
-    // Retornar solo los campos necesarios con el nombre
     const usuariosInscritos = tarjeta.usuarios.map((usuario) => ({
       id: usuario.id,
       nombre: usuario.nombre,
@@ -545,7 +564,6 @@ app.delete("/partidos/:id", async (req, res) => {
     }
 
     await prisma.$transaction(async (tx) => {
-      // Buscar el partido y su tarjeta
       const partido = await tx.partido.findUnique({
         where: { id: partidoId },
         include: { tarjeta: true },
@@ -555,17 +573,14 @@ app.delete("/partidos/:id", async (req, res) => {
         throw new HttpError(404, "Partido no encontrado");
       }
 
-      // Si tiene tarjeta, eliminar primero la tarjeta (esto desconecta las relaciones con usuarios)
       if (partido.tarjeta) {
         await tx.tarjeta.delete({
           where: { id: partido.tarjeta.id },
         });
       }
 
-      // Eliminar reseñas asociadas antes de borrar el partido (evita violar la FK)
       await tx.resena.deleteMany({ where: { partidoId } });
 
-      // Luego eliminar el partido
       await tx.partido.delete({
         where: { id: partidoId },
       });
@@ -685,13 +700,29 @@ app.get("/usuario/:id/resenas", async (req, res) => {
   try {
     const receptorId = parseInt(req.params.id);
 
-    const resenas = await prisma.resena.findMany({
+    const todas = await prisma.resena.findMany({
       where: { receptorId },
       include: {
         autor: { select: { id: true, nombre: true, imagen: true } },
+        partido: {
+          select: {
+            usuarioId: true,
+            tarjeta: { select: { usuarios: { select: { id: true } } } },
+          },
+        },
       },
       orderBy: { createdAt: "desc" },
     });
+
+    const resenas = todas
+      .filter((r) => {
+        const participantes = new Set<number>([
+          r.partido.usuarioId,
+          ...(r.partido.tarjeta?.usuarios.map((u) => u.id) ?? []),
+        ]);
+        return participantes.has(r.autorId) && participantes.has(r.receptorId);
+      })
+      .map(({ partido, ...resena }) => resena);
 
     const total = resenas.length;
     const promedio = total > 0 ? resenas.reduce((suma, r) => suma + r.calificacion, 0) / total : 0;
