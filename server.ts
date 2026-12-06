@@ -198,6 +198,15 @@ app.post("/partidos", async (req, res) => {
       fechaHora,
     }: PartidoRequestBody = req.body;
 
+    // La fecha y hora son obligatorias y no pueden estar en el pasado
+    const fechaHoraPartido = fechaHora ? new Date(fechaHora) : null;
+    if (!fechaHoraPartido || isNaN(fechaHoraPartido.getTime())) {
+      return res.status(400).json({ error: "Falta la fecha y hora del partido" });
+    }
+    if (fechaHoraPartido <= new Date()) {
+      return res.status(400).json({ error: "No podés crear un partido en una fecha u hora que ya pasó" });
+    }
+
     // Crear el partido
     const partido = await prisma.partido.create({
       data: {
@@ -210,7 +219,7 @@ app.post("/partidos", async (req, res) => {
         latitud: latitud ?? null,
         longitud: longitud ?? null,
         posicionFaltante: posicionFaltante || null,
-        fechaHora: fechaHora ? new Date(fechaHora) : null,
+        fechaHora: fechaHoraPartido,
       },
     });
 
@@ -237,7 +246,7 @@ app.get("/partidos", async (req, res) => {
         usuario: true,
         tarjeta: { include: { usuarios: true } },
       },
-      orderBy: { hora: "desc" },
+      orderBy: { fechaHora: "desc" },
     });
     res.json(partidos);
   } catch (err) {
@@ -275,6 +284,8 @@ app.get("/tarjetas", async (req, res) => {
 
     const where: any = {
       partido: {
+        // Solo partidos que todavía no se jugaron
+        fechaHora: { gt: new Date() },
         ...(lugar ? { lugar: { contains: String(lugar) } } : {}),
         ...(condiciones.length > 0 ? { AND: condiciones } : {}),
       },
@@ -291,7 +302,8 @@ app.get("/tarjetas", async (req, res) => {
           },
           usuarios: true
         },
-        orderBy: { id: "desc" },
+        // El partido más próximo primero
+        orderBy: { partido: { fechaHora: "asc" } },
         skip: (page - 1) * pageSize,
         take: pageSize,
       }),
@@ -617,7 +629,7 @@ app.get("/usuario/:id/partidos", async (req, res) => {
           },
         },
       },
-      orderBy: { hora: "desc" },
+      orderBy: { fechaHora: "desc" },
     });
     res.json(partidos);
   } catch (err) {
