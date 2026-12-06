@@ -54,6 +54,56 @@ const upload = multer({
   },
 });
 
+// ---------- Reseñas ----------
+// Una reseña cuenta solo si el autor y el receptor siguen siendo participantes del partido
+// (si alguien se dio de baja o lo sacaron, sus reseñas de ese partido no cuentan).
+async function obtenerResenasValidas(receptorIds: number[]) {
+  if (receptorIds.length === 0) return [];
+
+  const todas = await prisma.resena.findMany({
+    where: { receptorId: { in: receptorIds } },
+    include: {
+      autor: { select: { id: true, nombre: true, imagen: true } },
+      partido: {
+        select: {
+          usuarioId: true,
+          tarjeta: { select: { usuarios: { select: { id: true } } } },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+  });
+
+  return todas
+    .filter((r) => {
+      const participantes = new Set<number>([
+        r.partido.usuarioId,
+        ...(r.partido.tarjeta?.usuarios.map((u) => u.id) ?? []),
+      ]);
+      return participantes.has(r.autorId) && participantes.has(r.receptorId);
+    })
+    .map(({ partido, ...resena }) => resena);
+}
+
+// Promedio y cantidad de reseñas de varios usuarios a la vez: { [usuarioId]: { promedio, total } }
+async function obtenerResumenResenas(usuarioIds: number[]) {
+  const ids = [...new Set(usuarioIds)];
+  const resenas = await obtenerResenasValidas(ids);
+
+  const resumen: Record<number, { promedio: number; total: number }> = {};
+  for (const id of ids) resumen[id] = { promedio: 0, total: 0 };
+
+  for (const r of resenas) {
+    const datos = (resumen[r.receptorId] ??= { promedio: 0, total: 0 });
+    datos.promedio += r.calificacion; // primero se suma, abajo se divide
+    datos.total += 1;
+  }
+  for (const datos of Object.values(resumen)) {
+    if (datos.total > 0) datos.promedio = datos.promedio / datos.total;
+  }
+  return resumen;
+}
+
 // Borra del disco una imagen subida anteriormente (si era un archivo nuestro)
 const borrarImagenAnterior = (ruta: string | null) => {
   if (!ruta || !ruta.startsWith("/uploads/")) return; // null o fotos viejas en base64
@@ -310,6 +360,9 @@ app.get("/tarjetas", async (req, res) => {
       prisma.tarjeta.count({ where }),
     ]);
 
+    // Calificación de los creadores de los partidos de esta página
+    const resumenCreadores = await obtenerResumenResenas(tarjetas.map((t) => t.partido.usuarioId));
+
     const tarjetasFormateadas = tarjetas.map((tarjeta) => ({
       id: tarjeta.id,
       nombre: tarjeta.partido.cancha,
@@ -320,6 +373,8 @@ app.get("/tarjetas", async (req, res) => {
       usuario: tarjeta.partido.usuario.nombre,
       usuarioId: tarjeta.partido.usuarioId,
       usuarioImagen: tarjeta.partido.usuario.imagen,
+      usuarioPromedio: resumenCreadores[tarjeta.partido.usuarioId]?.promedio ?? 0,
+      usuarioTotalResenas: resumenCreadores[tarjeta.partido.usuarioId]?.total ?? 0,
       latitud: tarjeta.partido.latitud,
       longitud: tarjeta.partido.longitud,
       posicionFaltante: tarjeta.partido.posicionFaltante,
@@ -499,11 +554,16 @@ app.get("/tarjetas/:id/inscritos", async (req, res) => {
 
     if (!tarjeta) return res.status(404).json({ error: "Tarjeta no encontrada" });
 
+    // Calificación de cada inscripto (para que el creador sepa a quién tiene en el partido)
+    const resumen = await obtenerResumenResenas(tarjeta.usuarios.map((u) => u.id));
+
     const usuariosInscritos = tarjeta.usuarios.map((usuario) => ({
       id: usuario.id,
       nombre: usuario.nombre,
       correo: usuario.correo,
       imagen: usuario.imagen,
+      promedio: resumen[usuario.id]?.promedio ?? 0,
+      totalResenas: resumen[usuario.id]?.total ?? 0,
     }));
     
     res.json(usuariosInscritos);
@@ -785,29 +845,7 @@ app.get("/usuario/:id/resenas", async (req, res) => {
   try {
     const receptorId = parseInt(req.params.id);
 
-    const todas = await prisma.resena.findMany({
-      where: { receptorId },
-      include: {
-        autor: { select: { id: true, nombre: true, imagen: true } },
-        partido: {
-          select: {
-            usuarioId: true,
-            tarjeta: { select: { usuarios: { select: { id: true } } } },
-          },
-        },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
-    const resenas = todas
-      .filter((r) => {
-        const participantes = new Set<number>([
-          r.partido.usuarioId,
-          ...(r.partido.tarjeta?.usuarios.map((u) => u.id) ?? []),
-        ]);
-        return participantes.has(r.autorId) && participantes.has(r.receptorId);
-      })
-      .map(({ partido, ...resena }) => resena);
+    const resenas = await obtenerResenasValidas([receptorId]);
 
     const total = resenas.length;
     const promedio = total > 0 ? resenas.reduce((suma, r) => suma + r.calificacion, 0) / total : 0;
