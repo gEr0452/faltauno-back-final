@@ -224,13 +224,23 @@ app.get("/tarjetas", async (req, res) => {
     const { lugar, posicion, horario } = req.query;
     const prefijosHorario = horario ? FRANJAS_HORARIAS[String(horario)] : undefined;
 
+    
+    const posiciones = posicion
+      ? String(posicion).split(",").map((p) => p.trim()).filter(Boolean)
+      : [];
+
+    const condiciones: any[] = [];
+    if (posiciones.length > 0) {
+      condiciones.push({ OR: posiciones.map((p) => ({ posicionFaltante: { contains: p } })) });
+    }
+    if (prefijosHorario) {
+      condiciones.push({ OR: prefijosHorario.map((prefijo) => ({ hora: { startsWith: prefijo } })) });
+    }
+
     const where: any = {
       partido: {
         ...(lugar ? { lugar: { contains: String(lugar) } } : {}),
-        ...(posicion ? { posicionFaltante: { contains: String(posicion) } } : {}),
-        ...(prefijosHorario
-          ? { OR: prefijosHorario.map((prefijo) => ({ hora: { startsWith: prefijo } })) }
-          : {}),
+        ...(condiciones.length > 0 ? { AND: condiciones } : {}),
       },
     };
 
