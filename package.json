@@ -8,7 +8,7 @@
   "scripts": {
     "predev": "prisma generate",
     "dev": "ts-node-dev --respawn --transpile-only server.ts",
-    "start": "node server.js",
+    "start": "prisma generate && ts-node-dev --transpile-only server.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:reset": "prisma migrate reset"
