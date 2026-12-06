@@ -1,10 +1,12 @@
-import express from "express";
+import "dotenv/config";
+import express, { NextFunction, Request, Response } from "express";
 import { PrismaClient } from "@prisma/client";
 import cors from "cors";
 import bcrypt from "bcryptjs";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import jwt from "jsonwebtoken";
 
 class HttpError extends Error {
   status: number;
@@ -20,6 +22,49 @@ const partidoYaPaso = (fechaHora: Date | null) => fechaHora != null && fechaHora
 
 const app = express();
 const prisma = new PrismaClient();
+
+// ---------- Sesión (JWT) ----------
+// Al loguearse, el servidor firma un token con el id del usuario. El front lo manda en cada pedido
+// en el header "Authorization: Bearer <token>" y el middleware requireSession lo verifica.
+const JWT_SECRET = process.env.JWT_SECRET ?? "faltauno-secreto-de-desarrollo";
+const DURACION_TOKEN = "7d";
+
+// Le agrega a Request el campo usuarioId que completa requireSession
+declare global {
+  namespace Express {
+    interface Request {
+      usuarioId?: number;
+    }
+  }
+}
+
+const crearToken = (usuarioId: number) => jwt.sign({ usuarioId }, JWT_SECRET, { expiresIn: DURACION_TOKEN });
+
+// Middleware: sin un token válido no se llega a la ruta (401).
+// Si es válido, deja el id del usuario logueado en req.usuarioId: el back usa ese id, no el que mande el front.
+function requireSession<P>(req: Request<P>, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith("Bearer ")) {
+    return res.status(401).json({ error: "Tenés que iniciar sesión" });
+  }
+
+  try {
+    const datos = jwt.verify(header.slice("Bearer ".length), JWT_SECRET) as { usuarioId: number };
+    req.usuarioId = datos.usuarioId;
+    next();
+  } catch {
+    return res.status(401).json({ error: "La sesión venció o no es válida. Volvé a iniciar sesión" });
+  }
+}
+
+// La URL dice de qué usuario son los datos (/usuario/:id) y el token dice quién sos: tienen que coincidir
+function esElMismoUsuario(req: Request, res: Response): boolean {
+  if (parseInt(String(req.params.id), 10) !== req.usuarioId) {
+    res.status(403).json({ error: "No podés ver ni modificar datos de otro usuario" });
+    return false;
+  }
+  return true;
+}
 
 app.use(cors({
   origin: ['http://localhost:8081', 'exp://192.168.1.3:8081'], // URLs de Expo
@@ -163,6 +208,7 @@ app.post("/auth/register", async (req, res) => {
     res.status(201).json({
       mensaje: "Usuario registrado correctamente",
       usuario: nuevoUsuario,
+      token: crearToken(nuevoUsuario.id),
     });
   } catch (err) {
     console.error(err);
@@ -199,6 +245,7 @@ app.post("/auth/login", async (req, res) => {
     // Retornar datos del usuario (sin la contraseña)
     res.json({
       mensaje: "Inicio de sesión exitoso",
+      token: crearToken(usuario.id),
       usuario: {
         id: usuario.id,
         nombre: usuario.nombre,
@@ -216,7 +263,7 @@ app.post("/auth/login", async (req, res) => {
 });
 
 // Crear un nuevo partido y su tarjeta asociada
-app.post("/partidos", async (req, res) => {
+app.post("/partidos", requireSession, async (req, res) => {
   try {
     console.log("📩 Datos recibidos en backend:", req.body);
     
@@ -265,7 +312,7 @@ app.post("/partidos", async (req, res) => {
         dia,
         hora,
         jugadoresFaltantes: parseInt(jugadoresFaltantes),
-        usuario: { connect: { id: parseInt(usuarioId) } },
+        usuario: { connect: { id: req.usuarioId! } }, // el creador es el usuario del token
         latitud: latitud ?? null,
         longitud: longitud ?? null,
         posicionFaltante: posicionFaltante || null,
@@ -289,7 +336,7 @@ app.post("/partidos", async (req, res) => {
 });
 
 // Obtener todos los partidos
-app.get("/partidos", async (req, res) => {
+app.get("/partidos", requireSession, async (req, res) => {
   try {
     const partidos = await prisma.partido.findMany({
       include: {
@@ -312,7 +359,7 @@ const FRANJAS_HORARIAS: Record<string, string[]> = {
 };
 
 // Obtener todas las tarjetas con su partido y usuarios inscritos
-app.get("/tarjetas", async (req, res) => {
+app.get("/tarjetas", requireSession, async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const pageSize = Math.max(1, parseInt(req.query.limit as string) || 10);
@@ -394,13 +441,12 @@ app.get("/tarjetas", async (req, res) => {
 
 
 // Inscribir usuario en una tarjeta
-app.post("/tarjetas/:id/inscribir", async (req, res) => {
+app.post("/tarjetas/:id/inscribir", requireSession, async (req, res) => {
   try {
     const { id } = req.params;
-    const { usuarioId } = req.body;
 
     const tarjetaId = parseInt(id, 10);
-    const usuarioIdNumber = parseInt(usuarioId, 10);
+    const usuarioIdNumber = req.usuarioId!; // se inscribe el usuario del token
 
     if (isNaN(tarjetaId) || isNaN(usuarioIdNumber)) {
       throw new HttpError(400, "Identificadores inválidos para tarjeta o usuario");
@@ -459,10 +505,11 @@ app.post("/tarjetas/:id/inscribir", async (req, res) => {
 });
 
 // Dar de baja a un usuario de una tarjeta
-app.post("/tarjetas/:id/desinscribir", async (req, res) => {
+app.post("/tarjetas/:id/desinscribir", requireSession, async (req, res) => {
   try {
     const { id } = req.params;
-    const { usuarioId, solicitanteId } = req.body;
+    // usuarioId: a quién se da de baja (uno mismo, o el creador sacando a un jugador)
+    const { usuarioId } = req.body;
 
     const tarjetaId = parseInt(id, 10);
     const usuarioIdNumber = parseInt(usuarioId, 10);
@@ -486,8 +533,14 @@ app.post("/tarjetas/:id/desinscribir", async (req, res) => {
         throw new HttpError(409, "El usuario no está inscrito en este partido");
       }
 
-      const solicitanteIdNumber = parseInt(solicitanteId ?? usuarioId, 10);
+      // Quién pide la baja lo dice el token, no el body
+      const solicitanteIdNumber = req.usuarioId!;
       const esCreador = solicitanteIdNumber === tarjeta.partido.usuarioId;
+
+      // Solo el creador del partido puede dar de baja a otro jugador
+      if (usuarioIdNumber !== solicitanteIdNumber && !esCreador) {
+        throw new HttpError(403, "Solo el creador del partido puede dar de baja a otro jugador");
+      }
 
       if (partidoYaPaso(tarjeta.partido.fechaHora) && !esCreador) {
         throw new HttpError(403, "No podés darte de baja de un partido que ya se jugó");
@@ -535,7 +588,7 @@ app.post("/tarjetas/:id/desinscribir", async (req, res) => {
 });
 
 // Obtener usuarios inscritos en una tarjeta
-app.get("/tarjetas/:id/inscritos", async (req, res) => {
+app.get("/tarjetas/:id/inscritos", requireSession, async (req, res) => {
   try {
     const { id } = req.params;
     const tarjeta = await prisma.tarjeta.findUnique({
@@ -573,8 +626,10 @@ app.get("/tarjetas/:id/inscritos", async (req, res) => {
   }
 });
 
-app.get("/usuario/:id", async (req, res) => {
+app.get("/usuario/:id", requireSession, async (req, res) => {
   try {
+    if (!esElMismoUsuario(req, res)) return;
+
     const usuario = await prisma.usuario.findUnique({
       where: { id: parseInt(req.params.id) },
       select: {
@@ -596,8 +651,10 @@ app.get("/usuario/:id", async (req, res) => {
 });
 
 // Actualizar preferencias
-app.put("/usuario/:id/preferencias", async (req, res) => {
+app.put("/usuario/:id/preferencias", requireSession, async (req, res) => {
   try {
+    if (!esElMismoUsuario(req, res)) return;
+
     const { diasDisponibles, horariosDisponibles, barriosPreferidos } = req.body;
 
     const usuario = await prisma.usuario.update({
@@ -621,7 +678,9 @@ app.put("/usuario/:id/preferencias", async (req, res) => {
 });
 
 // Actualizar foto de perfil: recibe el archivo (multipart/form-data, campo "imagen")
-app.put("/usuario/:id/imagen", (req, res) => {
+app.put("/usuario/:id/imagen", requireSession, (req, res) => {
+  if (!esElMismoUsuario(req, res)) return; // se chequea antes de guardar el archivo
+
   upload.single("imagen")(req, res, async (errorSubida: any) => {
     try {
       if (errorSubida) {
@@ -672,8 +731,10 @@ app.put("/usuario/:id/imagen", (req, res) => {
 });
 
 // Obtener partidos creados por el usuario
-app.get("/usuario/:id/partidos", async (req, res) => {
+app.get("/usuario/:id/partidos", requireSession, async (req, res) => {
   try {
+    if (!esElMismoUsuario(req, res)) return;
+
     const partidos = await prisma.partido.findMany({
       where: { usuarioId: parseInt(req.params.id) },
       include: {
@@ -699,7 +760,7 @@ app.get("/usuario/:id/partidos", async (req, res) => {
 });
 
 // Eliminar un partido y su tarjeta asociada
-app.delete("/partidos/:id", async (req, res) => {
+app.delete("/partidos/:id", requireSession, async (req, res) => {
   try {
     const partidoId = parseInt(req.params.id, 10);
 
@@ -715,6 +776,10 @@ app.delete("/partidos/:id", async (req, res) => {
 
       if (!partido) {
         throw new HttpError(404, "Partido no encontrado");
+      }
+
+      if (partido.usuarioId !== req.usuarioId) {
+        throw new HttpError(403, "Solo el creador puede eliminar el partido");
       }
 
       if (partido.tarjeta) {
@@ -741,8 +806,10 @@ app.delete("/partidos/:id", async (req, res) => {
 });
 
 // Obtener tarjetas donde el usuario está inscrito
-app.get("/usuario/:id/tarjetas-inscritas", async (req, res) => {
+app.get("/usuario/:id/tarjetas-inscritas", requireSession, async (req, res) => {
   try {
+    if (!esElMismoUsuario(req, res)) return;
+
     const usuario = await prisma.usuario.findUnique({
       where: { id: parseInt(req.params.id) },
       include: {
@@ -774,11 +841,11 @@ app.get("/usuario/:id/tarjetas-inscritas", async (req, res) => {
 });
 
 // Crear una reseña de un jugador sobre otro, luego de un partido pasado
-app.post("/resenas", async (req, res) => {
+app.post("/resenas", requireSession, async (req, res) => {
   try {
-    const { autorId, receptorId, partidoId, calificacion, comentario } = req.body;
+    const { receptorId, partidoId, calificacion, comentario } = req.body;
 
-    const autorIdNum = parseInt(autorId, 10);
+    const autorIdNum = req.usuarioId!; // el autor es el usuario del token
     const receptorIdNum = parseInt(receptorId, 10);
     const partidoIdNum = parseInt(partidoId, 10);
     const calificacionNum = parseInt(calificacion, 10);
@@ -841,7 +908,7 @@ app.post("/resenas", async (req, res) => {
 });
 
 // Obtener las reseñas recibidas por un usuario y su promedio
-app.get("/usuario/:id/resenas", async (req, res) => {
+app.get("/usuario/:id/resenas", requireSession, async (req, res) => {
   try {
     const receptorId = parseInt(req.params.id);
 
