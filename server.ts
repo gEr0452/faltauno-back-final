@@ -2,6 +2,9 @@ import express from "express";
 import { PrismaClient } from "@prisma/client";
 import cors from "cors";
 import bcrypt from "bcryptjs";
+import multer from "multer";
+import path from "path";
+import fs from "fs";
 
 class HttpError extends Error {
   status: number;
@@ -22,7 +25,40 @@ app.use(cors({
   origin: ['http://localhost:8081', 'exp://192.168.1.3:8081'], // URLs de Expo
   credentials: true
 }));
-app.use(express.json({ limit: "5mb" }));
+app.use(express.json());
+
+// ---------- Imágenes ----------
+// Las fotos se guardan como archivos en la carpeta "uploads" del servidor.
+// En la base de datos solo queda la ruta (ej: "/uploads/usuario-3-1733440000000.jpg").
+const CARPETA_UPLOADS = path.join(__dirname, "uploads");
+fs.mkdirSync(CARPETA_UPLOADS, { recursive: true });
+
+// Sirve los archivos: GET http://<ip>:3000/uploads/<archivo>
+app.use("/uploads", express.static(CARPETA_UPLOADS));
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: CARPETA_UPLOADS,
+    filename: (req, file, cb) => {
+      const extension = path.extname(file.originalname).toLowerCase() || ".jpg";
+      cb(null, `usuario-${req.params.id}-${Date.now()}${extension}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 }, // 5 MB
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype.startsWith("image/")) {
+      cb(null, true);
+    } else {
+      cb(new HttpError(400, "El archivo tiene que ser una imagen"));
+    }
+  },
+});
+
+// Borra del disco una imagen subida anteriormente (si era un archivo nuestro)
+const borrarImagenAnterior = (ruta: string | null) => {
+  if (!ruta || !ruta.startsWith("/uploads/")) return; // null o fotos viejas en base64
+  fs.unlink(path.join(CARPETA_UPLOADS, path.basename(ruta)), () => {});
+};
 
 // Registrar nuevo usuario
 app.post("/auth/register", async (req, res) => {
@@ -512,29 +548,55 @@ app.put("/usuario/:id/preferencias", async (req, res) => {
   }
 });
 
-// Actualizar foto de perfil
-app.put("/usuario/:id/imagen", async (req, res) => {
-  try {
-    const { imagen } = req.body;
+// Actualizar foto de perfil: recibe el archivo (multipart/form-data, campo "imagen")
+app.put("/usuario/:id/imagen", (req, res) => {
+  upload.single("imagen")(req, res, async (errorSubida: any) => {
+    try {
+      if (errorSubida) {
+        if (errorSubida instanceof HttpError) throw errorSubida;
+        if (errorSubida.code === "LIMIT_FILE_SIZE") throw new HttpError(400, "La imagen no puede pesar más de 5 MB");
+        throw errorSubida;
+      }
 
-    const usuario = await prisma.usuario.update({
-      where: { id: parseInt(req.params.id) },
-      data: { imagen: imagen || null },
-      select: {
-        id: true,
-        nombre: true,
-        correo: true,
-        diasDisponibles: true,
-        horariosDisponibles: true,
-        barriosPreferidos: true,
-        imagen: true,
-      },
-    });
+      if (!req.file) {
+        throw new HttpError(400, "No se recibió ninguna imagen");
+      }
 
-    res.json(usuario);
-  } catch (err) {
-    res.status(500).json({ error: "Error al actualizar la foto de perfil" });
-  }
+      const usuarioId = parseInt(req.params.id, 10);
+      const anterior = await prisma.usuario.findUnique({
+        where: { id: usuarioId },
+        select: { imagen: true },
+      });
+
+      if (!anterior) {
+        fs.unlink(req.file.path, () => {}); // no dejar el archivo huérfano
+        throw new HttpError(404, "Usuario no encontrado");
+      }
+
+      const usuario = await prisma.usuario.update({
+        where: { id: usuarioId },
+        data: { imagen: `/uploads/${req.file.filename}` },
+        select: {
+          id: true,
+          nombre: true,
+          correo: true,
+          diasDisponibles: true,
+          horariosDisponibles: true,
+          barriosPreferidos: true,
+          imagen: true,
+        },
+      });
+
+      borrarImagenAnterior(anterior.imagen);
+      res.json(usuario);
+    } catch (err) {
+      if (err instanceof HttpError) {
+        return res.status(err.status).json({ error: err.message });
+      }
+      console.error(err);
+      res.status(500).json({ error: "Error al actualizar la foto de perfil" });
+    }
+  });
 });
 
 // Obtener partidos creados por el usuario
