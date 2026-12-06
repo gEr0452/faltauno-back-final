@@ -691,6 +691,7 @@ app.get("/usuario/:id/tarjetas-inscritas", async (req, res) => {
       usuario: t.partido.usuario.nombre,
       usuarioId: t.partido.usuarioId,
       fechaHora: t.partido.fechaHora,
+      posicionFaltante: t.partido.posicionFaltante,
     }));
 
     res.json(tarjetas);
