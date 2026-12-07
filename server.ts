@@ -862,6 +862,12 @@ app.post("/resenas", requireSession, async (req, res) => {
       throw new HttpError(400, "La calificación debe ser un número entre 1 y 5");
     }
 
+    // El comentario es opcional: se guarda sin espacios de más y con un máximo de 200 caracteres
+    const comentarioLimpio = typeof comentario === "string" ? comentario.trim() : "";
+    if (comentarioLimpio.length > 200) {
+      throw new HttpError(400, "El comentario no puede superar los 200 caracteres");
+    }
+
     const partido = await prisma.partido.findUnique({
       where: { id: partidoIdNum },
       include: { tarjeta: { include: { usuarios: true } } },
@@ -887,7 +893,7 @@ app.post("/resenas", requireSession, async (req, res) => {
     const resena = await prisma.resena.create({
       data: {
         calificacion: calificacionNum,
-        comentario: comentario || null,
+        comentario: comentarioLimpio || null,
         autor: { connect: { id: autorIdNum } },
         receptor: { connect: { id: receptorIdNum } },
         partido: { connect: { id: partidoIdNum } },
