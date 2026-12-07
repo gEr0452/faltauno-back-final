@@ -23,13 +23,10 @@ const partidoYaPaso = (fechaHora: Date | null) => fechaHora != null && fechaHora
 const app = express();
 const prisma = new PrismaClient();
 
-// ---------- Sesión (JWT) ----------
-// Al loguearse, el servidor firma un token con el id del usuario. El front lo manda en cada pedido
-// en el header "Authorization: Bearer <token>" y el middleware requireSession lo verifica.
+
 const JWT_SECRET = process.env.JWT_SECRET ?? "faltauno-secreto-de-desarrollo";
 const DURACION_TOKEN = "7d";
 
-// Le agrega a Request el campo usuarioId que completa requireSession
 declare global {
   namespace Express {
     interface Request {
@@ -40,8 +37,7 @@ declare global {
 
 const crearToken = (usuarioId: number) => jwt.sign({ usuarioId }, JWT_SECRET, { expiresIn: DURACION_TOKEN });
 
-// Middleware: sin un token válido no se llega a la ruta (401).
-// Si es válido, deja el id del usuario logueado en req.usuarioId: el back usa ese id, no el que mande el front.
+
 function requireSession<P>(req: Request<P>, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith("Bearer ")) {
@@ -57,7 +53,7 @@ function requireSession<P>(req: Request<P>, res: Response, next: NextFunction) {
   }
 }
 
-// La URL dice de qué usuario son los datos (/usuario/:id) y el token dice quién sos: tienen que coincidir
+
 function esElMismoUsuario(req: Request, res: Response): boolean {
   if (parseInt(String(req.params.id), 10) !== req.usuarioId) {
     res.status(403).json({ error: "No podés ver ni modificar datos de otro usuario" });
@@ -72,13 +68,11 @@ app.use(cors({
 }));
 app.use(express.json());
 
-// ---------- Imágenes ----------
-// Las fotos se guardan como archivos en la carpeta "uploads" del servidor.
-// En la base de datos solo queda la ruta (ej: "/uploads/usuario-3-1733440000000.jpg").
+
 const CARPETA_UPLOADS = path.join(__dirname, "uploads");
 fs.mkdirSync(CARPETA_UPLOADS, { recursive: true });
 
-// Sirve los archivos: GET http://<ip>:3000/uploads/<archivo>
+
 app.use("/uploads", express.static(CARPETA_UPLOADS));
 
 const upload = multer({
@@ -99,9 +93,6 @@ const upload = multer({
   },
 });
 
-// ---------- Reseñas ----------
-// Una reseña cuenta solo si el autor y el receptor siguen siendo participantes del partido
-// (si alguien se dio de baja o lo sacaron, sus reseñas de ese partido no cuentan).
 async function obtenerResenasValidas(receptorIds: number[]) {
   if (receptorIds.length === 0) return [];
 
@@ -130,7 +121,6 @@ async function obtenerResenasValidas(receptorIds: number[]) {
     .map(({ partido, ...resena }) => resena);
 }
 
-// Promedio y cantidad de reseñas de varios usuarios a la vez: { [usuarioId]: { promedio, total } }
 async function obtenerResumenResenas(usuarioIds: number[]) {
   const ids = [...new Set(usuarioIds)];
   const resenas = await obtenerResenasValidas(ids);
@@ -140,7 +130,7 @@ async function obtenerResumenResenas(usuarioIds: number[]) {
 
   for (const r of resenas) {
     const datos = (resumen[r.receptorId] ??= { promedio: 0, total: 0 });
-    datos.promedio += r.calificacion; // primero se suma, abajo se divide
+    datos.promedio += r.calificacion; 
     datos.total += 1;
   }
   for (const datos of Object.values(resumen)) {
@@ -149,18 +139,17 @@ async function obtenerResumenResenas(usuarioIds: number[]) {
   return resumen;
 }
 
-// Borra del disco una imagen subida anteriormente (si era un archivo nuestro)
+
 const borrarImagenAnterior = (ruta: string | null) => {
   if (!ruta || !ruta.startsWith("/uploads/")) return; // null o fotos viejas en base64
   fs.unlink(path.join(CARPETA_UPLOADS, path.basename(ruta)), () => {});
 };
 
-// Registrar nuevo usuario
+
 app.post("/auth/register", async (req, res) => {
   try {
     const { nombre, correo, password } = req.body;
 
-    // Validación de datos
     if (!nombre || !correo || !password) {
       return res.status(400).json({ error: "Todos los campos son obligatorios" });
     }
@@ -169,13 +158,12 @@ app.post("/auth/register", async (req, res) => {
       return res.status(400).json({ error: "La contraseña debe tener al menos 6 caracteres" });
     }
 
-    // Validar formato de email
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(correo)) {
       return res.status(400).json({ error: "El formato del correo electrónico no es válido" });
     }
 
-    // Verificar si el usuario ya existe
+
     const usuarioExistente = await prisma.usuario.findUnique({
       where: { correo },
     });
@@ -184,10 +172,8 @@ app.post("/auth/register", async (req, res) => {
       return res.status(409).json({ error: "El correo electrónico ya está registrado" });
     }
 
-    // Hashear la contraseña
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    // Crear el usuario
     const nuevoUsuario = await prisma.usuario.create({
       data: {
         nombre,
@@ -216,17 +202,15 @@ app.post("/auth/register", async (req, res) => {
   }
 });
 
-// Iniciar sesión
 app.post("/auth/login", async (req, res) => {
   try {
     const { correo, password } = req.body;
 
-    // Validación de datos
     if (!correo || !password) {
       return res.status(400).json({ error: "Correo y contraseña son obligatorios" });
     }
 
-    // Buscar el usuario
+
     const usuario = await prisma.usuario.findUnique({
       where: { correo },
     });
@@ -235,14 +219,13 @@ app.post("/auth/login", async (req, res) => {
       return res.status(401).json({ error: "Credenciales inválidas" });
     }
 
-    // Verificar la contraseña
+
     const passwordValida = await bcrypt.compare(password, usuario.password);
 
     if (!passwordValida) {
       return res.status(401).json({ error: "Credenciales inválidas" });
     }
 
-    // Retornar datos del usuario (sin la contraseña)
     res.json({
       mensaje: "Inicio de sesión exitoso",
       token: crearToken(usuario.id),
@@ -262,7 +245,6 @@ app.post("/auth/login", async (req, res) => {
   }
 });
 
-// Crear un nuevo partido y su tarjeta asociada
 app.post("/partidos", requireSession, async (req, res) => {
   try {
     console.log("📩 Datos recibidos en backend:", req.body);
@@ -295,7 +277,6 @@ app.post("/partidos", requireSession, async (req, res) => {
       fechaHora,
     }: PartidoRequestBody = req.body;
 
-    // La fecha y hora son obligatorias y no pueden estar en el pasado
     const fechaHoraPartido = fechaHora ? new Date(fechaHora) : null;
     if (!fechaHoraPartido || isNaN(fechaHoraPartido.getTime())) {
       return res.status(400).json({ error: "Falta la fecha y hora del partido" });
@@ -304,7 +285,6 @@ app.post("/partidos", requireSession, async (req, res) => {
       return res.status(400).json({ error: "No podés crear un partido en una fecha u hora que ya pasó" });
     }
 
-    // Crear el partido
     const partido = await prisma.partido.create({
       data: {
         cancha,
@@ -320,7 +300,6 @@ app.post("/partidos", requireSession, async (req, res) => {
       },
     });
 
-    // Crear su tarjeta asociada automáticamente CON LA IMAGEN
     const tarjeta = await prisma.tarjeta.create({
       data: { 
         partido: { connect: { id: partido.id } },
@@ -335,7 +314,7 @@ app.post("/partidos", requireSession, async (req, res) => {
   }
 });
 
-// Obtener todos los partidos
+
 app.get("/partidos", requireSession, async (req, res) => {
   try {
     const partidos = await prisma.partido.findMany({
@@ -351,14 +330,12 @@ app.get("/partidos", requireSession, async (req, res) => {
   }
 });
 
-// Franjas horarias para el filtro "horario" (aproximado, hora es texto libre "HH:MM")
 const FRANJAS_HORARIAS: Record<string, string[]> = {
   manana: ["06", "07", "08", "09", "10", "11"],
   tarde: ["12", "13", "14", "15", "16", "17", "18"],
   noche: ["19", "20", "21", "22", "23", "00", "01", "02", "03", "04", "05"],
 };
 
-// Obtener todas las tarjetas con su partido y usuarios inscritos
 app.get("/tarjetas", requireSession, async (req, res) => {
   try {
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
@@ -381,7 +358,6 @@ app.get("/tarjetas", requireSession, async (req, res) => {
 
     const where: any = {
       partido: {
-        // Solo partidos que todavía no se jugaron
         fechaHora: { gt: new Date() },
         ...(lugar ? { lugar: { contains: String(lugar) } } : {}),
         ...(condiciones.length > 0 ? { AND: condiciones } : {}),
@@ -407,7 +383,6 @@ app.get("/tarjetas", requireSession, async (req, res) => {
       prisma.tarjeta.count({ where }),
     ]);
 
-    // Calificación de los creadores de los partidos de esta página
     const resumenCreadores = await obtenerResumenResenas(tarjetas.map((t) => t.partido.usuarioId));
 
     const tarjetasFormateadas = tarjetas.map((tarjeta) => ({
@@ -439,14 +414,12 @@ app.get("/tarjetas", requireSession, async (req, res) => {
   }
 });
 
-
-// Inscribir usuario en una tarjeta
 app.post("/tarjetas/:id/inscribir", requireSession, async (req, res) => {
   try {
     const { id } = req.params;
 
     const tarjetaId = parseInt(id, 10);
-    const usuarioIdNumber = req.usuarioId!; // se inscribe el usuario del token
+    const usuarioIdNumber = req.usuarioId!; 
 
     if (isNaN(tarjetaId) || isNaN(usuarioIdNumber)) {
       throw new HttpError(400, "Identificadores inválidos para tarjeta o usuario");
@@ -462,7 +435,6 @@ app.post("/tarjetas/:id/inscribir", requireSession, async (req, res) => {
         throw new HttpError(404, "Tarjeta no encontrada");
       }
 
-      // Verificar que el usuario no sea el creador del partido
       if (tarjeta.partido.usuarioId === usuarioIdNumber) {
         throw new HttpError(403, "No puedes inscribirte a un partido que tú creaste");
       }
@@ -504,11 +476,9 @@ app.post("/tarjetas/:id/inscribir", requireSession, async (req, res) => {
   }
 });
 
-// Dar de baja a un usuario de una tarjeta
 app.post("/tarjetas/:id/desinscribir", requireSession, async (req, res) => {
   try {
     const { id } = req.params;
-    // usuarioId: a quién se da de baja (uno mismo, o el creador sacando a un jugador)
     const { usuarioId } = req.body;
 
     const tarjetaId = parseInt(id, 10);
@@ -533,11 +503,9 @@ app.post("/tarjetas/:id/desinscribir", requireSession, async (req, res) => {
         throw new HttpError(409, "El usuario no está inscrito en este partido");
       }
 
-      // Quién pide la baja lo dice el token, no el body
       const solicitanteIdNumber = req.usuarioId!;
       const esCreador = solicitanteIdNumber === tarjeta.partido.usuarioId;
 
-      // Solo el creador del partido puede dar de baja a otro jugador
       if (usuarioIdNumber !== solicitanteIdNumber && !esCreador) {
         throw new HttpError(403, "Solo el creador del partido puede dar de baja a otro jugador");
       }
@@ -607,7 +575,6 @@ app.get("/tarjetas/:id/inscritos", requireSession, async (req, res) => {
 
     if (!tarjeta) return res.status(404).json({ error: "Tarjeta no encontrada" });
 
-    // Calificación de cada inscripto (para que el creador sepa a quién tiene en el partido)
     const resumen = await obtenerResumenResenas(tarjeta.usuarios.map((u) => u.id));
 
     const usuariosInscritos = tarjeta.usuarios.map((usuario) => ({
@@ -650,7 +617,6 @@ app.get("/usuario/:id", requireSession, async (req, res) => {
   }
 });
 
-// Actualizar preferencias
 app.put("/usuario/:id/preferencias", requireSession, async (req, res) => {
   try {
     if (!esElMismoUsuario(req, res)) return;
@@ -677,9 +643,8 @@ app.put("/usuario/:id/preferencias", requireSession, async (req, res) => {
   }
 });
 
-// Actualizar foto de perfil: recibe el archivo (multipart/form-data, campo "imagen")
 app.put("/usuario/:id/imagen", requireSession, (req, res) => {
-  if (!esElMismoUsuario(req, res)) return; // se chequea antes de guardar el archivo
+  if (!esElMismoUsuario(req, res)) return; 
 
   upload.single("imagen")(req, res, async (errorSubida: any) => {
     try {
@@ -730,7 +695,6 @@ app.put("/usuario/:id/imagen", requireSession, (req, res) => {
   });
 });
 
-// Obtener partidos creados por el usuario
 app.get("/usuario/:id/partidos", requireSession, async (req, res) => {
   try {
     if (!esElMismoUsuario(req, res)) return;
@@ -759,7 +723,6 @@ app.get("/usuario/:id/partidos", requireSession, async (req, res) => {
   }
 });
 
-// Eliminar un partido y su tarjeta asociada
 app.delete("/partidos/:id", requireSession, async (req, res) => {
   try {
     const partidoId = parseInt(req.params.id, 10);
@@ -805,7 +768,6 @@ app.delete("/partidos/:id", requireSession, async (req, res) => {
   }
 });
 
-// Obtener tarjetas donde el usuario está inscrito
 app.get("/usuario/:id/tarjetas-inscritas", requireSession, async (req, res) => {
   try {
     if (!esElMismoUsuario(req, res)) return;
@@ -840,12 +802,11 @@ app.get("/usuario/:id/tarjetas-inscritas", requireSession, async (req, res) => {
   }
 });
 
-// Crear una reseña de un jugador sobre otro, luego de un partido pasado
 app.post("/resenas", requireSession, async (req, res) => {
   try {
     const { receptorId, partidoId, calificacion, comentario } = req.body;
 
-    const autorIdNum = req.usuarioId!; // el autor es el usuario del token
+    const autorIdNum = req.usuarioId!; 
     const receptorIdNum = parseInt(receptorId, 10);
     const partidoIdNum = parseInt(partidoId, 10);
     const calificacionNum = parseInt(calificacion, 10);
@@ -862,7 +823,6 @@ app.post("/resenas", requireSession, async (req, res) => {
       throw new HttpError(400, "La calificación debe ser un número entre 1 y 5");
     }
 
-    // El comentario es opcional: se guarda sin espacios de más y con un máximo de 200 caracteres
     const comentarioLimpio = typeof comentario === "string" ? comentario.trim() : "";
     if (comentarioLimpio.length > 200) {
       throw new HttpError(400, "El comentario no puede superar los 200 caracteres");
@@ -913,7 +873,6 @@ app.post("/resenas", requireSession, async (req, res) => {
   }
 });
 
-// Obtener las reseñas recibidas por un usuario y su promedio
 app.get("/usuario/:id/resenas", requireSession, async (req, res) => {
   try {
     const receptorId = parseInt(req.params.id);
